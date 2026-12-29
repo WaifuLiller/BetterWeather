@@ -1,0 +1,37 @@
+# Build output
+bin/
+obj/
+*.dll
+*.pdb
+
+# Local build snapshots (git history replaces them)
+/Versions/
+# The original shaders and bundle from before the Unity rebuild (the real sources are in Unity/Assets/Shaders)
+/Assets/Source/
+/Assets/canopyrain.original.bundle
+
+# Unity shader project: only Assets, Packages and ProjectSettings are source; the rest is Unity's cache and output
+/Unity/Library/
+/Unity/Temp/
+/Unity/Logs/
+/Unity/UserSettings/
+/Unity/Build/
+/Unity/obj/
+/Unity/*.csproj
+/Unity/*.sln
+/Unity/build.log
+*.log
+
+# Editors and OS
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Render data that the scripts in Reference make again, and a file Unity adds by itself
+/Reference/**/*.exr
+/Unity/Assets/Resources/
+/Unity/Assets/Resources.meta
