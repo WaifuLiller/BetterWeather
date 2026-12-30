@@ -5,7 +5,7 @@
     <AssemblyName>CanopyRain</AssemblyName>
     <ModFile>BetterWeather</ModFile>
     <RootNamespace>CanopyRain</RootNamespace>
-    <Version>1.0</Version>
+    <Version>1.0.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <AssemblyTitle>Better Weather</AssemblyTitle>
     <Product>Better Weather</Product>
@@ -23,6 +23,7 @@
     <EmbeddedResource Include="Assets\bolts.bin" LogicalName="CanopyRain.bolts.bin" />
     <EmbeddedResource Include="Assets\thunder_*.pcm" LogicalName="CanopyRain.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Assets\skin.bin" LogicalName="CanopyRain.skin.bin" />
+    <EmbeddedResource Include="Assets\ice.bin" LogicalName="CanopyRain.ice.bin" />
     <EmbeddedResource Include="Assets\rain_light.pcm" LogicalName="CanopyRain.rain_light.pcm" />
     <EmbeddedResource Include="Assets\rain_heavy.pcm" LogicalName="CanopyRain.rain_heavy.pcm" />
     <EmbeddedResource Include="Assets\rain_rush.pcm" LogicalName="CanopyRain.rain_rush.pcm" />

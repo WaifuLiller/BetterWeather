@@ -9,7 +9,7 @@ Shader "CanopyRain/Glass"
     Properties
     {
         _MainTex ("Frame", 2D) = "black" {}
-        _CanopyRainShader63 ("Version marker (must match CanopyRain)", Float) = 1
+        _CanopyRainShader65 ("Version marker (must match CanopyRain)", Float) = 1
     }
     SubShader
     {
@@ -1001,18 +1001,20 @@ Shader "CanopyRain/Glass"
 
         float4 _RainRime;           // ice from cloud. x: how far it has grown, y: how far that has melted off, z: how white it is, w: 0 white rime .. 1 clear ice
 
-        // How high the crust stands at q (metres on the unrolled glass, y fore and aft), 0..1 deep: scales lying across the airflow, each
-        // sheltering what is behind it, on lumps, with grains on top.
-        float CrustAt(float2 q, float depth, float glassy, float pixel)
+        // The simulated ice (Reference/ice_sim.py), 0.4 m of glass with the air coming from +y. When a point ices over (0..1) and how thick it
+        // ends up: xy for white rime, zw for clear ice from drops that spread and ran back before they froze.
+        sampler2D _RainIceTile;
+        static const float IceTile = 0.4;
+
+        // How thick the ice is at q (metres on the unrolled glass, y fore and aft), depth: how far it has grown there. x: rime, y: clear ice, zw: how much of the glass each covers.
+        float4 IceAt(float2 q, float depth, float lod)
         {
-            q.x += 0.004 * sin(q.y * 71.0) + 0.0025 * sin(q.y * 193.0 + q.x * 40.0);
-            float lump = RimeNoise(q * float2(60.0, 85.0)), scale = RimeNoise(q * float2(150.0, 330.0) + 7.7), grain = RimeNoise(q * float2(900.0, 1100.0) + 3.1);
-            scale = lerp(scale, 0.5, saturate(pixel * 500.0 - 0.6));
-            grain = lerp(grain, 0.5, saturate(pixel * 1500.0 - 0.6));
-            return depth * (0.35 + 1.3 * lump) + min(depth * 2.0, 1.0) * lerp(0.42 * (scale - 0.5) + 0.22 * (grain - 0.5), 0.30 * (lump - 0.5), glassy);
+            float4 t = tex2Dlod(_RainIceTile, float4(q / IceTile, 0.0, lod));
+            float2 since = depth - t.xz, soft = float2(0.05, 0.07) + 0.05 * lod;
+            return float4(saturate(since * float2(2.6, 3.2)) * t.yw, smoothstep(0.0, soft, since));
         }
 
-        // world: on the glass; face: how squarely it faces forward. xy: slope of its surface (unrolled), z: how much it hides, w: how much it blurs.
+        // world: on the glass; face: how squarely it faces forward. xy: slope of its surface (unrolled), z: how much is covered, w: how thick.
         float4 Crust(float3 world, float face, float pixel)
         {
             float amount = _RainRime.x, clear = _RainRime.y, glassy = _RainRime.w;
@@ -1021,21 +1023,19 @@ Shader "CanopyRain/Glass"
             float2 way = side > 1e-5 ? float2(p.x, p.z - run) / side : float2(0.0, 0.0);
             float2 q = way * (atan2(side, p.y) * _FrostMap.z) + float2(0.0, run);
             float edge = FrostReach(world), front = smoothstep(0.02, 0.55, face);
-            // The frames catch it first, then the glass that faces the air; the sides stay almost clear.
-            float where_ = front * (0.31 + 0.63 * edge) + (1.0 - front) * 0.45 * edge * edge;
-            // Broad patches, and streaks running back with the air.
-            float patchy = RimeNoise(q * 9.0 + 2.2) * 0.75 + RimeNoise(q * float2(70.0, 14.0) + 13.0) * 0.25;
-            float grown = pow(saturate(amount), 0.8), depth = where_ * 1.25 * grown - 0.30 * patchy * (1.0 - 0.55 * grown) - 0.03;
+            // The frames catch it first, then the glass that faces the air; the sides stay almost clear. Water runs back before it freezes: that reaches further.
+            float where_ = front * (0.66 + 0.50 * edge) + (1.0 - front) * lerp(0.60 * edge * edge, 0.34 + 0.50 * edge, glassy);
+            float patchy = RimeNoise(q * 9.0 + 2.2) * 0.7 + RimeNoise(q * float2(31.0, 12.0) + 13.0) * 0.3;
+            float grown = pow(saturate(amount), 0.8), depth = where_ * 1.25 * grown - 0.28 * patchy * (1.0 - 0.5 * grown);
             float thaw = saturate(clear * 1.7 - 0.7 * saturate(where_));         // the thin parts go first
             depth -= thaw * (0.25 + 0.95 * saturate(depth));
             if (depth <= 0.0) return 0.0;
-            float step_ = max(pixel, 0.0004), h = CrustAt(q, depth, glassy, pixel);
-            float2 slope = float2(CrustAt(q + float2(step_, 0.0), depth, glassy, pixel), CrustAt(q + float2(0.0, step_), depth, glassy, pixel)) - h;
-            slope *= 0.0026 / step_ * (0.4 + 0.6 * saturate(1.5 - pixel * 700.0));
-            float soft = lerp(0.42, 0.55, glassy), starts = smoothstep(0.0, 0.07, depth), cover = smoothstep(0.05, soft, h) * starts;
-            float melting = smoothstep(0.0, 0.5, thaw);
-            float clearer = max(glassy, melting * 0.8);
-            return float4(slope, cover * lerp(0.88, 0.30, clearer), smoothstep(0.02, 0.35, h) * starts * lerp(1.0, 0.45, clearer));
+            q.x += 0.003 * sin(q.y * 17.0);                                       // so that the tile does not show
+            float lod = max(log2(max(pixel, 1e-5) * 1024.0 / IceTile), 0.0), step_ = max(pixel, 0.0005);
+            float melt = max(glassy, smoothstep(0.0, 0.5, thaw));                 // melting, the white goes clear
+            float4 a = IceAt(q, depth, lod), b = IceAt(q + float2(step_, 0.0), depth, lod), c = IceAt(q + float2(0.0, step_), depth, lod);
+            float2 rime = float2(b.x, c.x) - a.x, ice = float2(b.y, c.y) - a.y;
+            return float4(lerp(rime * 0.0016, ice * 0.0021, glassy) / step_, lerp(a.z, a.w, glassy), lerp(a.x, a.y, glassy)) * float4(1.0, 1.0, 1.0, 1.0 - 0.3 * melt);
         }
 
         // A drop of the simulated water: d: from its middle in radii (the water runs to +y), a: its radius (m); shape and form: as pass 2 has them.
@@ -1437,22 +1437,33 @@ Shader "CanopyRain/Glass"
             {
                 float3 nose = normalize(_RainAircraft[2].xyz);
                 float4 crust = Crust(i.world, dot(Nout, nose), max(length(dx), length(dy)) * 0.8);
-                [branch] if (crust.w > 0.002)
+                [branch] if (crust.z > 0.002)
                 {
+                    float glassy = max(_RainRime.w, smoothstep(0.0, 0.5, _RainRime.y));
                     float3 across = normalize(_RainAircraft[0].xyz);                // the slope as a tilt in the world
                     float3 tilt = -(across * crust.x + nose * crust.y);
                     tilt -= N * dot(tilt, N);
-                    float2 bend = mul((float3x3)UNITY_MATRIX_V, tilt).xy * float2(1.0, _ProjectionParams.x < 0.0 ? -1.0 : 1.0) * 0.16;
-                    float lod = lerp(1.0, 5.0, crust.w * (1.0 - 0.45 * _RainRime.w));
-                    float3 through = tex2Dlod(_RainScene, float4(screen + bend * crust.w, 0.0, lod)).rgb;
-                    float light = clamp(0.76 + 1.1 * dot(tilt, float3(0.25, 0.9, 0.0)), 0.45, 1.1);
-                    float ahead = saturate(dot(-V, _RainSun.xyz));
-                    float3 white = (glow * 0.35 + _RainAmbient.rgb * 0.9) * light;
-                    white += _RainSunColor.rgb * _RainSun.w * (0.15 + 0.45 * pow(ahead, 6.0)) * light;
-                    white = (white + Lamplight(i.world) * 0.7 * light) * _RainRime.z;
-                    white += _RainSunColor.rgb * _RainSun.w * pow(saturate(dot(reflect(-V, normalize(N + tilt)), _RainSun.xyz)), 120.0) * 1.5 * _RainRime.w;
-                    float a = 1.0 - (1.0 - crust.z) * (1.0 - saturate(crust.w * 1.6));
-                    float3 iced = lerp(through, white, crust.z / max(a, 1e-4));
+                    float2 bend = mul((float3x3)UNITY_MATRIX_V, tilt).xy * float2(1.0, _ProjectionParams.x < 0.0 ? -1.0 : 1.0);
+                    bend /= 1.0 + length(bend);                                      // never so far that it brings in the window's frame
+                    float ahead = saturate(dot(-V, _RainSun.xyz)), lit = dot(tilt, float3(0.25, 0.9, 0.0));
+                    float3 face = normalize(N + tilt);
+
+                    // White rime: grains that scatter the light. Thin, the day shines through it; thick, it is a white crust lit from outside.
+                    float thick = saturate(crust.w * 2.4);
+                    float3 blurred_ = tex2Dlod(_RainScene, float4(screen + bend * 0.02, 0.0, 4.5)).rgb;
+                    float3 white = (glow * 0.40 + _RainAmbient.rgb * 0.95) * clamp(0.90 + 0.80 * lit, 0.45, 1.30) * lerp(1.0, 0.80, thick);
+                    white += _RainSunColor.rgb * _RainSun.w * (0.15 + 0.55 * pow(ahead, 6.0) * (1.0 - 0.5 * thick));
+                    white = (white + Lamplight(i.world) * 0.7) * _RainRime.z;
+                    float3 rime = lerp(blurred_, white, 0.45 + 0.50 * thick);
+
+                    // Clear ice: a lumpy lens. The view goes through it, bent and a little blurred, and its slopes catch the sky and the sun.
+                    float3 through = tex2Dlod(_RainScene, float4(screen + bend * 0.022, 0.0, 2.0 + 2.5 * saturate(crust.w * 1.8))).rgb;
+                    float rim = 0.02 + 0.98 * pow(1.0 - saturate(abs(dot(face, V))), 5.0);
+                    float3 ice_ = lerp(through, glow, 0.35 * saturate(crust.w * 1.8)) * clamp(1.0 + 0.45 * lit - 0.20 * saturate(length(tilt)), 0.45, 1.35) + _RainAmbient.rgb * (0.45 * rim + 0.05 * saturate(crust.w * 1.4));
+                    ice_ += (_RainSunColor.rgb * _RainSun.w * 2.0 + Lamplight(i.world)) * pow(saturate(dot(reflect(-V, face), _RainSun.xyz)), 160.0);
+
+                    float a = crust.z * lerp(0.55 + 0.45 * thick, 1.0, glassy);
+                    float3 iced = lerp(rime, ice_, glassy);
                     float under = alpha * (1.0 - a), all = a + under;
                     colour = (iced * a + colour * under) / max(all, 1e-4);
                     alpha = all;
@@ -4750,6 +4761,50 @@ Shader "CanopyRain/Glass"
                     sum += float4(c.rgb * c.a, c.a);
                 }
                 return float4(sum.rgb / max(sum.a, 1e-4), sum.a / many);
+            }
+            ENDCG
+        }
+
+        // Passes 35 and 36: how far a pane of glass is from the pilot's eye, and the next thing behind it (ScreenGlass).
+        Pass
+        {
+            Name "PaneAway"
+            ZWrite On
+            ZTest LEqual
+            Cull Off
+            Blend Off
+            CGPROGRAM
+            #pragma vertex vertSeat
+            #pragma fragment fragSeat
+            #include "UnityCG.cginc"
+            float4 _RainSeat, _RainSeatWay;
+            struct v2s { float4 pos : SV_POSITION; float3 off : TEXCOORD0; };
+            v2s vertSeat(float4 v : POSITION) { v2s o; o.pos = UnityObjectToClipPos(v); o.off = mul(unity_ObjectToWorld, float4(v.xyz, 1.0)).xyz - _RainSeat.xyz; return o; }
+            float4 fragSeat(v2s i) : SV_Target { return dot(i.off, _RainSeatWay.xyz); }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "PaneBehind"
+            ZWrite On
+            ZTest LEqual
+            Cull Off
+            Blend Off
+            CGPROGRAM
+            #pragma vertex vertSeat
+            #pragma fragment fragSeat
+            #pragma target 4.5
+            #include "UnityCG.cginc"
+            float4 _RainSeat, _RainSeatWay;
+            Texture2D<float4> _RainPaneAway;
+            struct v2s { float4 pos : SV_POSITION; float3 off : TEXCOORD0; };
+            v2s vertSeat(float4 v : POSITION) { v2s o; o.pos = UnityObjectToClipPos(v); o.off = mul(unity_ObjectToWorld, float4(v.xyz, 1.0)).xyz - _RainSeat.xyz; return o; }
+            float4 fragSeat(v2s i) : SV_Target
+            {
+                float glass = _RainPaneAway.Load(int3(int2(i.pos.xy), 0)).r, here = dot(i.off, _RainSeatWay.xyz);
+                clip(glass > 0.0 && here > glass + 0.001 ? 1.0 : -1.0);
+                return here;
             }
             ENDCG
         }

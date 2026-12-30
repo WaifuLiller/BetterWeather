@@ -11,7 +11,7 @@ your aircraft.
 - **Falling rain**: 3D drops, rain shafts under the storms, and water dripping off aircraft. Helicopter rotors blow the rain aside.
 - **Lightning and thunder**: branching bolts, flashes inside the clouds, and thunder that takes its time to reach you.
 - **Sound**: rain on the canopy, on the ground and on hangar roofs, cut from real recordings.
-- **Snow and ice**: snow instead of rain if you like, and ice on the glass in cloud.
+- **Snow and ice**: snow instead of rain if you like, and ice on the glass in cold cloud and freezing rain.
 
 The mod's lightning is for looks and sound only: it hits nothing. In multiplayer the mission's own weather stays, and the rain
 follows that.
@@ -46,6 +46,9 @@ With the [Configuration Manager](https://github.com/BepInEx/BepInEx.Configuratio
 ## For mod makers
 
 Aircraft with windscreen wipers can have them clear the rain: see [WIPERS.md](WIPERS.md).
+
+Glass over a cockpit's screens is told from the windows by itself and stays dry. Should it get one wrong, the object's name decides:
+with `NoRain` in it, it and everything below it stays dry; with `RainGlass` in it, it counts as a window.
 
 ## Building
 

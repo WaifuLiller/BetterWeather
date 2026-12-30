@@ -14,6 +14,8 @@ namespace CanopyRain
         internal struct Glass
         {
             public Renderer Renderer;
+            public Mesh Mesh;
+            public UnitPart Part;       // what it is built into
             public int[] Submeshes;     // the glass ones: a mesh can hold paint or a whole cockpit besides
         }
 
@@ -51,11 +53,14 @@ namespace CanopyRain
             return false;
         }
 
-        private static bool On(Glass g) => g.Renderer != null && g.Renderer.gameObject.activeInHierarchy;
+        private static bool On(Glass g) => g.Renderer != null && g.Renderer.gameObject.activeInHierarchy && (g.Part == null || !g.Part.IsDetached());     // or shot away with its part
 
         // A built-in canopy shape round the pilot (aircraft space), for aircraft whose glass cannot be found.
         internal Mesh Dome;
         internal Matrix4x4 DomeMatrix;
+        // Or the window before a drone's camera, that far from it (m): nothing is ever in front of it.
+        internal bool Lens;
+        internal float LensAway;
         internal readonly GlassEdges Edges = new GlassEdges();       // where the glass ends, for the ice
         internal Transform Aircraft;
 
@@ -101,7 +106,16 @@ namespace CanopyRain
                 if (g.Renderer == null || outside && (!g.Renderer.enabled || g.Renderer.forceRenderingOff || !g.Renderer.isVisible)) continue;
                 foreach (int s in g.Submeshes) cmd.DrawRenderer(g.Renderer, Material, s, outside ? OutsidePassIndex : RainPassIndex);
             }
+            if (Dome != null && Lens)
+            {
+                Matrix4x4 close = cam.projectionMatrix;                       // the same view, with its near end right before the window
+                float near = LensAway * 0.9f, far = 1000f;
+                close.m22 = -(far + near) / (far - near);
+                close.m23 = -2f * far * near / (far - near);
+                cmd.SetViewProjectionMatrices(cam.worldToCameraMatrix, close);
+            }
             if (Dome != null) cmd.DrawMesh(Dome, DomeMatrix, Material, 0, RainPassIndex);
+            if (Lens) cmd.SetViewProjectionMatrices(cam.worldToCameraMatrix, cam.projectionMatrix);
             cmd.ReleaseTemporaryRT(SceneId);
         }
     }

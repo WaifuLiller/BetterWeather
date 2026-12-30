@@ -30,6 +30,7 @@ namespace CanopyRain
         private readonly Vector4[] at = new Vector4[Max], shine = new Vector4[Max], to = new Vector4[Max];
         private readonly List<Lamp> lamps = new List<Lamp>(64);
         private Light[] found = new Light[0];
+        private LandingGear[] legs = new LandingGear[0];      // the leg each of them sits on
         private float next;
 
         internal int Count { get; private set; }
@@ -45,7 +46,9 @@ namespace CanopyRain
                 // A scene holds a hundred and more; the sun and the like never count.
                 found = System.Array.FindAll(found, l => l.type == LightType.Point || l.type == LightType.Spot);
                 if (draws.Length < found.Length) draws = new bool[found.Length + 32];
-                for (int i = 0; i < found.Length; i++) draws[i] = found[i].name == DrawsItsOwn;
+                if (legs.Length < found.Length) legs = new LandingGear[found.Length + 32];
+                for (int i = 0; i < found.Length; i++) { draws[i] = found[i].name == DrawsItsOwn; legs[i] = null; }
+                Legs();
             }
             for (int i = 0; i < found.Length; i++)
             {
@@ -53,15 +56,33 @@ namespace CanopyRain
                 if (l == null || !l.isActiveAndEnabled || l.intensity <= 0f || (l.type != LightType.Point && l.type != LightType.Spot)) continue;
                 if ((l.cullingMask & ~notOnly) == 0 || l.range < 3f) continue;               // the cockpit's own
                 if (LightningStorm.Now != null && LightningStorm.Now.IsOurs(l)) continue;      // lights the rain by itself, all of it at once
+                // The landing light burns from the moment the gear begins to move, and with the nav lights on even folded away: then it points up inside the aircraft.
+                float down = Down(legs[i]);
+                if (down <= 0f) continue;
                 Transform t = l.transform;
                 Vector3 p = t.position;
                 if (l.range < 12f && (p - eye).sqrMagnitude < 9f) continue;
                 Color c = l.color.linear;
                 if (l.useColorTemperature) c *= Mathf.CorrelatedColorTemperatureToRGB(l.colorTemperature);
                 bool spot = l.type == LightType.Spot;
-                Add(eye, p, t.forward, c * l.intensity, l.range, spot ? Mathf.Cos(l.spotAngle * 0.5f * Mathf.Deg2Rad) : -2f, spot ? Mathf.Cos((draws[i] && l.cookie != null ? HotSpot : l.innerSpotAngle * 0.5f) * Mathf.Deg2Rad) : -1f, draws[i]);
+                Add(eye, p, t.forward, c * (l.intensity * down), l.range, spot ? Mathf.Cos(l.spotAngle * 0.5f * Mathf.Deg2Rad) : -2f, spot ? Mathf.Cos((draws[i] && l.cookie != null ? HotSpot : l.innerSpotAngle * 0.5f) * Mathf.Deg2Rad) : -1f, draws[i]);
             }
         }
+
+        private readonly Dictionary<Transform, LandingGear> hinges = new Dictionary<Transform, LandingGear>();
+
+        // Finds the leg each light sits on: by the hinge that folds it, as the gear itself can be kept elsewhere on the aircraft.
+        private void Legs()
+        {
+            hinges.Clear();
+            foreach (LandingGear g in Object.FindObjectsByType<LandingGear>(FindObjectsSortMode.None)) if (g.gearHinge != null && g.foldDegrees != 0f) hinges[g.gearHinge] = g;
+            if (hinges.Count == 0) return;
+            for (int i = 0; i < found.Length; i++)
+                for (Transform t = found[i].transform; t != null; t = t.parent) if (hinges.TryGetValue(t, out legs[i])) break;
+        }
+
+        // How far down a leg is, for the light on it: 1 when it is out, 0 from 25 degrees off that.
+        private static float Down(LandingGear leg) => leg == null ? 1f : Mathf.InverseLerp(25f, 5f, leg.foldAmount * Mathf.Abs(leg.foldDegrees));
 
         internal void Add(Vector3 eye, Vector3 p, Vector3 forward, Color shines, float range, float outer = -2f, float inner = -1f, bool draws = false)
         {

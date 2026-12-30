@@ -16,7 +16,7 @@ namespace CanopyRain
     {
         public const string PluginGuid = "local.betterweather";
         public const string PluginName = "Better Weather";
-        public const string PluginVersion = "1.0";
+        public const string PluginVersion = "1.0.1";
         internal const string OldRain = "local.canopyrain", OldWeather = "local.localweather";
 
         internal static ManualLogSource Log;

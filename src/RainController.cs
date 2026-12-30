@@ -73,7 +73,6 @@ namespace CanopyRain
         private static readonly int TileId = Shader.PropertyToID("_RainTile");
         private static readonly int ColorId = Shader.PropertyToID("_RainColor");
 
-        private static readonly string[] GlassNames = { "glass", "canopy", "windscreen", "windshield", "window" };
 
         private void OnEnable()
         {
@@ -150,16 +149,6 @@ namespace CanopyRain
         }
         private float nextFlashLog;
 
-        // The loops are set against a jet's cockpit. A helicopter's rotor and engines are 5 to 14 dB louder than a downpour there, in every band:
-        // with the rotor turning, and as long as the camera is by it, the rain is raised over them.
-        private RotorShaft rotor;
-        private float Over(Camera main)
-        {
-            if (rotor == null || main == null || aircraft == null) return 1f;
-            float near = Mathf.InverseLerp(400f, 60f, (main.transform.position - aircraft.transform.position).magnitude);
-            return Mathf.Lerp(1f, 2.4f, near * Mathf.Clamp01(rotor.angularSpeedRatio));
-        }
-
         // What the rain sounds like where the camera is.
         private void Listen()
         {
@@ -199,7 +188,7 @@ namespace CanopyRain
                     mix.Heavy = Mathf.Max(mix.Heavy, drums);
                     mix.Rush = Mathf.Max(mix.Rush, drums * 0.7f);
                 }
-                sound.Play(transform, mix, Plugin.RainVolume.Value, Over(main), cameras, main != null ? main.transform.position : default, toRoof);
+                sound.Play(transform, mix, Plugin.RainVolume.Value, 1f, cameras, main != null ? main.transform.position : default, toRoof);
             }
             catch (Exception e)
             {
@@ -225,11 +214,12 @@ namespace CanopyRain
                 rime.Clear();
                 pour.Clear();
                 if (pass.Dome != null) { Destroy(pass.Dome); pass.Dome = null; }
+                pass.Lens = false;
                 pass.Edges.Dispose();                  // the last one's glass: drawn anew before anything lies on it
                 surveyed = false;
                 paneRecheck = 0f; paneWait = 2f;
+                ScreenGlass.Clear();
                 FindGlass();
-                rotor = aircraft != null ? aircraft.GetComponentInChildren<RotorShaft>(true) : null;
             }
             if (aircraft == null)
             {
@@ -252,15 +242,17 @@ namespace CanopyRain
             }
             // The glass found was replaced (a mod's own cockpit): look again, less and less often while it finds nothing better, since a search scans the scene.
             if (pass.Panes.Count > 0 && Time.unscaledTime > paneRecheck && CockpitEye(out _) && AllPanesOff()) { paneRecheck = Time.unscaledTime + paneWait; paneWait = Mathf.Min(paneWait * 2f, 60f); pass.Panes.Clear(); }
-            if (pass.Panes.Count == 0 && pass.Dome == null && !TryGlassNearEye()) TryBuildDome();
+            if (pass.Panes.Count == 0 && pass.Dome == null) { if (Drone()) BuildLens(); else if (!TryGlassNearEye()) TryBuildDome(); }
+            if (pass.Lens) PlaceLens();
+            Transform on = pass.Lens ? lens : aircraft.transform;          // what the glass moves with
             if (pass.Fit() && pass.Fitted.Count > 0)
             {
                 CanopyAxis();
                 if (pass.Fitted.Count < pass.Panes.Count) Plugin.Log?.LogInfo($"Glass on the aircraft now: {pass.Fitted.Count} of {pass.Panes.Count} panes.");
             }
             if (!surveyed && Plugin.DebugLog.Value) SurveyCockpit();
-            pass.DomeMatrix = aircraft.transform.localToWorldMatrix;
-            pass.Aircraft = aircraft.transform;
+            pass.DomeMatrix = on.localToWorldMatrix;
+            pass.Aircraft = on;
             if (dt <= 0f) { Hold(); return; }   // paused: keep the water where it is
 
             // Rain where the aircraft is, and cloud mist inside the cloud layer.
@@ -301,8 +293,8 @@ namespace CanopyRain
             if (airspeed < 30f && pass.Panes.Count > 0 && Time.unscaledTime >= nextMeasure) { nextMeasure = Time.unscaledTime + 0.5f; CanopyAxis(); }
             pour.Front = glassEnds.x;
             pour.Back = glassEnds.y;
-            pour.Seat = aircraft.cockpitViewPoint != null ? aircraft.transform.InverseTransformPoint(aircraft.cockpitViewPoint.position) : new Vector3(canopy.x, canopy.y, canopy.z);
-            pour.Step(dt, aircraft.transform.worldToLocalMatrix, new Vector3(canopy.x, canopy.y + canopy.w * 0.85f, canopy.z), shelter, runoff, airspeed, wind);
+            pour.Seat = aircraft.cockpitViewPoint != null ? on.InverseTransformPoint(aircraft.cockpitViewPoint.position) : new Vector3(canopy.x, canopy.y, canopy.z);
+            pour.Step(dt, on.worldToLocalMatrix, new Vector3(canopy.x, canopy.y + canopy.w * 0.85f, canopy.z), shelter, runoff, airspeed, wind);
             pour.Send();
             openness = pour.Open;
             // Ice: only standing or taxiing in falling snow. The game's own speed is over the ground (or the deck it stands on).
@@ -310,7 +302,8 @@ namespace CanopyRain
             Shader.SetGlobalVector(FrostId, new Vector4(frost.Amount, frost.Clearing, Tuned.SnowBrightness, 0f));
             // And ice from flying in cold cloud.
             inCloud = Mathf.MoveTowards(inCloud, Mathf.Max(cloudHere, CloudAround(aircraft.transform.position)), dt * 0.5f);
-            rime.Step(dt, inCloud, CanopyRain.CloudIce.Air(aircraft.transform.position.GlobalY(), Plugin.Snow.Value), airspeed, aircraft.radarAlt < 1f, Tuned.CloudIceTime);
+            rime.Step(dt, inCloud, CanopyRain.CloudIce.Air(aircraft.transform.position.GlobalY(), Plugin.Snow.Value, rain), airspeed, aircraft.radarAlt < 1f, Tuned.CloudIceTime, rain * openness);
+            if (rime.Amount > 0f) RainAssets.Ice();
             Shader.SetGlobalVector(RimeId, new Vector4(rime.Amount, rime.Clearing, Tuned.SnowBrightness, rime.Glassy));
             gusts = Mathf.MoveTowards(gusts, pour.Shows, dt / 2f);
             rain *= openness;
@@ -338,8 +331,8 @@ namespace CanopyRain
             lastVelocity = velocity;
             pulled *= Mathf.Exp(-dt * 6f);
             if (gained.sqrMagnitude < 15f * 15f) pulled += gained * 6f;
-            sim.SnowAir = aircraft.transform.InverseTransformDirection(-throughAir);
-            sim.SnowPull = aircraft.transform.InverseTransformDirection(Vector3.down * 9.81f - Vector3.ClampMagnitude(pulled, 40f));
+            sim.SnowAir = on.InverseTransformDirection(OnLens(-throughAir));
+            sim.SnowPull = on.InverseTransformDirection(OnLens(Vector3.down * 9.81f - Vector3.ClampMagnitude(pulled, 40f)));
             sim.Snow.Look(pass.Edges, snowing > 0f || sim.Flakes > 0);
             sim.Advance(dt, rain, mist, airspeed, blown, snowing * openness);
             // Drops the size of rain, as many a second as melt: that is what the melting snow is worth.
@@ -375,7 +368,7 @@ namespace CanopyRain
             }
             if (!active) return;
 
-            Shader.SetGlobalMatrix(AircraftId, aircraft.transform.worldToLocalMatrix);
+            Shader.SetGlobalMatrix(AircraftId, on.worldToLocalMatrix);
             Shader.SetGlobalVector(CanopyId, canopy);
             Shader.SetGlobalVector(StateId, new Vector4(rain, wet, travel, speed));
             Shader.SetGlobalVector(LookId, new Vector4(1f, 1f, clouded, clock));
@@ -384,7 +377,8 @@ namespace CanopyRain
             // Smoothed, so the water's direction eases round in manoeuvres instead of jumping with every bump.
             smoothAir = Vector3.Lerp(smoothAir, -throughAir, 1f - Mathf.Exp(-dt * 2f));
             Shader.SetGlobalVector(AirId, new Vector4(smoothAir.x, smoothAir.y, smoothAir.z, smoothAir.magnitude));
-            Vector3 rainComing = wind + Vector3.down * 9f - velocity;
+            if (pass.Lens) LensAir();
+            Vector3 rainComing = OnLens(wind + Vector3.down * 9f - velocity);
             Shader.SetGlobalVector(HitId, new Vector4(rainComing.x, rainComing.y, rainComing.z, 0f));
             SetSun(aircraft.transform.position);
             Shader.SetGlobalColor(AmbientId, RenderSettings.ambientSkyColor + (storm != null ? storm.Here * 0.25f : Color.clear));
@@ -487,7 +481,7 @@ namespace CanopyRain
             return set != null ? (string.IsNullOrEmpty(set.displayName) ? set.name : set.displayName) : "none";
         }
 
-        // The canopy glass the game lists for the aircraft; failing that, renderers named like glass.
+        // The canopy glass the game lists for the aircraft. Most have none to find here, as their parts come loose from them in flight: then it is looked for from the seat.
         private void FindGlass()
         {
             pass.Panes.Clear();
@@ -500,10 +494,6 @@ namespace CanopyRain
                 foreach (Canopy c in root.GetComponentsInChildren<Canopy>(true))
                     if (c != null && c.glassRenderers != null)
                         foreach (Renderer r in c.glassRenderers) Add(r);
-            if (pass.Panes.Count == 0)
-                foreach (Transform root in roots)
-                    foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
-                        if (LooksLikeGlass(r)) Add(r);
             if (pass.Panes.Count == 0)
             {
                 Plugin.Log?.LogInfo($"No canopy glass listed on {aircraft.name}; it will be looked for round the pilot in cockpit view.");
@@ -536,11 +526,17 @@ namespace CanopyRain
                 outerWas.Clear();
                 outerWas.AddRange(outer.Panes);
                 outer.Panes.Clear();
-                foreach (Renderer r in SkinOf(aircraft))
+                List<Renderer> shell = SkinOf(aircraft);
+                Renderer[] solids = null;
+                Vector3 seat = aircraft.cockpitViewPoint != null ? aircraft.cockpitViewPoint.position : aircraft.transform.position;
+                foreach (Renderer r in shell)
                 {
                     if ((main.cullingMask & (1 << r.gameObject.layer)) == 0 || IsWeapon(r)) continue;
                     bool pane = false;
                     foreach (Material m in r.sharedMaterials) pane |= GlassShader(m);
+                    pane |= ScreenGlass.Named(r);
+                    // By the seat it can be the cover of a screen, seen through the canopy.
+                    if (pane && aircraft.cockpitViewPoint != null && r.bounds.SqrDistance(seat) < 2f * 2f) pane = Window(r, seat, solids ??= shell.ToArray());
                     if (pane) Add(outer.Panes, r, OuterLeast);
                 }
                 // The same panes as before stay the same to the map of the glass, which is then not drawn again.
@@ -571,12 +567,13 @@ namespace CanopyRain
             var shown = new List<Renderer>();
             var hidden = new List<Renderer>();
             var off = new List<Renderer>();
-            foreach (Renderer r in FindObjectsOfType<Renderer>(true))
+            Renderer[] all = FindObjectsOfType<Renderer>(true);
+            foreach (Renderer r in all)
             {
                 if (r == null || !(r is MeshRenderer || r is SkinnedMeshRenderer)) continue;
                 Bounds b = r.bounds;
                 float size = b.size.magnitude;
-                if (size < 0.5f || size > 8f || b.SqrDistance(eye) > 9f || !IsCanopyGlass(r) || IsWeapon(r)) continue;
+                if (size < 0.5f && !ScreenGlass.Named(r) || size > 8f || b.SqrDistance(eye) > 9f || !IsCanopyGlass(r) || IsWeapon(r) || ScreenGlass.Barred(r) || !Window(r, eye, all)) continue;
                 // Glass a mod has switched off (a replaced cockpit's old canopy) counts as hidden too.
                 bool drawn = r.enabled && !r.forceRenderingOff, on = r.gameObject.activeInHierarchy;
                 (drawn && on ? shown : hidden).Add(r);
@@ -585,7 +582,11 @@ namespace CanopyRain
             // A mesh with glass among other things may be the plane's cockpit with its HUD, or its nose with a lamp: only a pane of
             // a canopy's size in it counts, unless there is nothing else.
             List<Renderer> found = shown.Count > 0 ? shown : hidden;
-            foreach (Renderer r in found) if (AllGlass(r)) Add(r); else Add(r, 0.8f);
+            // Some aircraft show their outer glass from the seat too, a finger's breadth outside the inner: the rain lies on one of them, the inner.
+            for (int i = found.Count - 1; i >= 0; i--)
+                foreach (Renderer other in found)
+                    if (other != found[i] && SamePane(found[i], other) && (InnerGlass(other) && !InnerGlass(found[i]) || InnerGlass(other) == InnerGlass(found[i]) && found.IndexOf(other) < i)) { found.RemoveAt(i); break; }
+            foreach (Renderer r in found) if (AllGlass(r) || ScreenGlass.Named(r)) Add(r); else Add(r, 0.8f);
             if (pass.Panes.Count == 0) foreach (Renderer r in found) Add(r);
             if (pass.Panes.Count == 0) return false;
             // The window of a door that is off now and can come back on: held, and wet only while it is there (RainPass.Fit).
@@ -593,7 +594,22 @@ namespace CanopyRain
             pass.Fit();
             CanopyAxis();
             LogGlass();
+            string screens = ScreenGlass.Told();
+            if (screens.Length > 0) Plugin.Log?.LogInfo("Glass with something solid close behind it: " + screens + ".");
             return true;
+        }
+
+        // The glass as the pilot sees it: the game draws that with a shader of its own.
+        private static bool InnerGlass(Renderer r)
+        {
+            foreach (Material m in r.sharedMaterials) if (m != null && m.shader != null && m.shader.name.EndsWith("/canopy_int")) return true;
+            return false;
+        }
+
+        private static bool SamePane(Renderer a, Renderer b)
+        {
+            Bounds x = a.bounds, y = b.bounds;
+            return (x.center - y.center).sqrMagnitude < 0.05f * 0.05f && (x.size - y.size).sqrMagnitude < 0.12f * 0.12f;
         }
 
         // On the player's aircraft, or on a part of it: while flying these are bodies of their own.
@@ -624,13 +640,14 @@ namespace CanopyRain
 
         private static bool IsCanopyGlass(Renderer r)
         {
+            if (ScreenGlass.Named(r)) return true;
             foreach (Material m in r.sharedMaterials) if (GlassShader(m)) return true;
             string n = r.name.ToLowerInvariant();
             Material first = r.sharedMaterial;
             return n.Contains("canopy") && !n.Contains("frame") && first != null && first.renderQueue >= 2900;
         }
 
-        private static bool GlassShader(Material m)
+        internal static bool GlassShader(Material m)
         {
             if (m == null || m.shader == null) return false;
             string shader = m.shader.name.ToLowerInvariant();
@@ -644,6 +661,13 @@ namespace CanopyRain
             return any || r.sharedMaterials.Length == 1;
         }
 
+        // Whether the cockpit camera has come to this aircraft's seat. By the seat itself: on a big one that is over 20 m from its middle.
+        private bool InSeat(Vector3 eye)
+        {
+            Transform seat = aircraft.cockpitViewPoint;
+            return aircraft.IsCameraInCockpit && (eye - (seat != null ? seat : aircraft.transform).position).sqrMagnitude < 400f;
+        }
+
         // The pilot's eye (the cockpit camera), when in cockpit view in this aircraft.
         private bool CockpitEye(out Vector3 eye)
         {
@@ -652,7 +676,7 @@ namespace CanopyRain
             Camera cockpit = cameras != null ? cameras.cockpitCamRender : null;
             if (cockpit == null || !cockpit.isActiveAndEnabled || aircraft == null) return false;
             eye = cockpit.transform.position;
-            return (eye - aircraft.transform.position).sqrMagnitude < 400f;
+            return InSeat(eye);
         }
 
         // The canopy's shape in aircraft space: an axis along it, below the glass, for the drops' surface coordinates.
@@ -669,6 +693,8 @@ namespace CanopyRain
             {
                 if (g.Renderer == null) continue;
                 Bounds b = g.Renderer.localBounds;
+                if (g.Renderer is MeshRenderer && g.Mesh != null)          // the glass alone: the mesh can be a whole nose
+                    for (int k = 0; k < g.Submeshes.Length; k++) { Bounds one = g.Mesh.GetSubMesh(g.Submeshes[k]).bounds; if (k == 0) b = one; else b.Encapsulate(one); }
                 Matrix4x4 toAircraft = frame.worldToLocalMatrix * g.Renderer.transform.localToWorldMatrix;
                 for (int i = 0; i < 8; i++)
                 {
@@ -694,7 +720,7 @@ namespace CanopyRain
             Camera cockpit = cameras != null ? cameras.cockpitCamRender : null;
             if (cockpit == null || !cockpit.isActiveAndEnabled) return;
             Vector3 eye = cockpit.transform.position;
-            if ((eye - aircraft.transform.position).sqrMagnitude > 400f) return;   // not in this aircraft yet
+            if (!InSeat(eye)) return;
             surveyed = true;
 
             var near = new List<KeyValuePair<float, Renderer>>();
@@ -736,8 +762,8 @@ namespace CanopyRain
             CameraStateManager cameras = SceneSingleton<CameraStateManager>.i;
             Camera cockpit = cameras != null ? cameras.cockpitCamRender : null;
             if (cockpit == null || !cockpit.isActiveAndEnabled) return;
+            if (!InSeat(cockpit.transform.position)) return;
             Vector3 eye = aircraft.transform.InverseTransformPoint(cockpit.transform.position);
-            if (eye.sqrMagnitude > 400f) return;   // not in this aircraft yet
             Vector3 radii = new Vector3(0.8f, 0.7f, 1.3f);
             Vector3 centre = eye + new Vector3(0f, 0.05f, 0.15f);
             const int Rings = 28, Segments = 32;
@@ -775,6 +801,70 @@ namespace CanopyRain
             Plugin.Log?.LogInfo($"Built-in canopy shape placed round the pilot's eye at {eye} (aircraft space).");
         }
 
+        // A drone has nobody in it and no glass: what the player sees is its camera, and the rain falls on the window before that.
+        private bool Drone() => aircraft.pilots != null && aircraft.pilots.Length > 0 && aircraft.pilots[0] != null && aircraft.pilots[0].category == Pilot.Category.Mechanical;
+
+        private Transform lens;
+        private const float LensAway = 0.25f;           // from the camera (m): near, so the drops look large, as they do on a camera
+        // The water's own directions suit glass that leans back like a windscreen (Surface in the shader): the lens's space leans by this much,
+        // and the drops on it are as wide as they are high.
+        private static readonly Quaternion LensLean = Quaternion.Euler(28.07f, 0f, 0f);
+
+        private void BuildLens()
+        {
+            if (!CockpitEye(out _)) return;
+            if (lens == null) { lens = new GameObject("CanopyRain lens") { hideFlags = HideFlags.HideAndDontSave }.transform; }
+            const int Across = 32, Up = 16;
+            const float HalfWide = 0.9f, HalfHigh = 0.45f;            // more than the widest view shows
+            var verts = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var tris = new List<int>();
+            Quaternion into = Quaternion.Inverse(LensLean);
+            for (int i = 0; i <= Up; i++)
+                for (int j = 0; j <= Across; j++)
+                {
+                    verts.Add(into * new Vector3(Mathf.Lerp(-HalfWide, HalfWide, j / (float)Across), Mathf.Lerp(-HalfHigh, HalfHigh, i / (float)Up), LensAway));
+                    normals.Add(into * Vector3.forward);
+                }
+            for (int i = 0; i < Up; i++)
+                for (int j = 0; j < Across; j++)
+                {
+                    int a = i * (Across + 1) + j, b = a + Across + 1;
+                    tris.Add(a); tris.Add(b); tris.Add(a + 1);
+                    tris.Add(a + 1); tris.Add(b); tris.Add(b + 1);
+                }
+            var mesh = new Mesh { name = "CanopyRain.Lens", hideFlags = HideFlags.HideAndDontSave };
+            mesh.SetVertices(verts);
+            mesh.SetNormals(normals);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateBounds();
+            pass.Dome = mesh;
+            pass.Lens = true;
+            pass.LensAway = LensAway;
+            Bounds box = mesh.bounds;
+            canopy = new Vector4(0f, box.center.y - 6f, box.center.z, 6f);       // nearly flat: rolled out from a line far below it
+            glassEnds = new Vector2(box.max.z, box.min.z);
+            Plugin.Log?.LogInfo($"{aircraft.name} is flown by its camera: the rain falls on the lens.");
+        }
+
+        // With the camera wherever it looks; between views, at its place on the aircraft.
+        private void PlaceLens()
+        {
+            Transform at = CockpitEye(out _) ? SceneSingleton<CameraStateManager>.i.cockpitCamRender.transform : aircraft.cockpitViewPoint != null ? aircraft.cockpitViewPoint : aircraft.transform;
+            lens.SetPositionAndRotation(at.position, at.rotation * LensLean);
+        }
+
+        // The lens turns with the view, and the water on it must not turn round with every look to the side: it runs down the picture, whichever way that points.
+        // Sent as an airflow, strong enough that the pull of the ground hardly bends it.
+        private void LensAir()
+        {
+            Vector3 down = lens.rotation * Quaternion.Inverse(LensLean) * Vector3.down;
+            Shader.SetGlobalVector(AirId, new Vector4(down.x, down.y, down.z, Mathf.Max(smoothAir.magnitude, 150f)));
+        }
+
+        // What meets the lens does so as if the camera looked straight ahead.
+        private Vector3 OnLens(Vector3 way) => pass.Lens ? lens.rotation * Quaternion.Inverse(LensLean) * (Quaternion.Inverse(aircraft.transform.rotation) * way) : way;
+
         // least: the size in metres a pane must have to count.
         private void Add(Renderer r, float least = 0f) => Add(pass.Panes, r, least);
 
@@ -782,33 +872,41 @@ namespace CanopyRain
         {
             if (r == null || !(r is MeshRenderer || r is SkinnedMeshRenderer)) return;
             foreach (RainPass.Glass g in panes) if (g.Renderer == r) return;
-            Mesh mesh;
-            if (r is SkinnedMeshRenderer skinned) mesh = skinned.sharedMesh;
-            else { MeshFilter filter = r.GetComponent<MeshFilter>(); mesh = filter != null ? filter.sharedMesh : null; }
-            if (mesh == null) return;
-            // Only what is made of glass, or all of it when none is marked so (glass by its name).
+            Mesh mesh = MeshOf(r);
+            if (mesh == null || ScreenGlass.Barred(r)) return;
+            if (ScreenGlass.Named(r)) least = 0f;
+            // Nor the same pane built in twice over, one in the other.
+            foreach (RainPass.Glass g in panes)
+                if (g.Renderer != null && g.Mesh == mesh && (g.Renderer.transform.position - r.transform.position).sqrMagnitude < 1e-6f && Quaternion.Angle(g.Renderer.transform.rotation, r.transform.rotation) < 0.1f) return;
+            List<int> subs = GlassParts(r, mesh);
+            for (int i = subs.Count - 1; i >= 0; i--)
+                if (ScreenGlass.Is(r, subs[i]) || least > 0f && Vector3.Scale(mesh.GetSubMesh(subs[i]).bounds.size, r.transform.lossyScale).magnitude < least) subs.RemoveAt(i);
+            if (subs.Count > 0) panes.Add(new RainPass.Glass { Renderer = r, Mesh = mesh, Part = r.GetComponentInParent<UnitPart>(true), Submeshes = subs.ToArray() });
+        }
+
+        // Only what is made of glass, or all of it when none is marked so (glass by its name).
+        private static List<int> GlassParts(Renderer r, Mesh mesh)
+        {
             Material[] made = r.sharedMaterials;
             bool marked = false;
             foreach (Material m in made) marked |= GlassShader(m);
-            var subs = new List<int>();
-            for (int s = 0; s < mesh.subMeshCount; s++)
-            {
-                if (marked && (s >= made.Length || !GlassShader(made[s]))) continue;
-                if (least > 0f && Vector3.Scale(mesh.GetSubMesh(s).bounds.size, r.transform.lossyScale).magnitude < least) continue;
-                subs.Add(s);
-            }
-            if (subs.Count > 0) panes.Add(new RainPass.Glass { Renderer = r, Submeshes = subs.ToArray() });
+            var parts = new List<int>();
+            for (int s = 0; s < mesh.subMeshCount; s++) if (!marked || s < made.Length && GlassShader(made[s])) parts.Add(s);
+            return parts;
         }
 
-        private static bool LooksLikeGlass(Renderer r)
+        // Whether there is a window in it, and not only covers of screens.
+        private static bool Window(Renderer r, Vector3 eye, Renderer[] all)
         {
-            if (r == null) return false;
-            string n = r.name.ToLowerInvariant();
-            Material m = r.sharedMaterial;
-            string mn = m != null ? m.name.ToLowerInvariant() : "";
-            foreach (string g in GlassNames)
-                if (n.Contains(g) || mn.Contains(g)) return true;
-            return false;
+            Mesh mesh = MeshOf(r);
+            return mesh == null || ScreenGlass.Look(r, mesh, GlassParts(r, mesh), eye, all, RainAssets.Material());
+        }
+
+        private static Mesh MeshOf(Renderer r)
+        {
+            if (r is SkinnedMeshRenderer skinned) return skinned.sharedMesh;
+            MeshFilter filter = r.GetComponent<MeshFilter>();
+            return filter != null ? filter.sharedMesh : null;
         }
 
         // Cockpit view only: the cockpit camera, stacked on the world camera, gets the rain pass.
@@ -856,6 +954,13 @@ namespace CanopyRain
             if (cockpit == null || rendering != cockpit || !cockpit.isActiveAndEnabled) return;
             UniversalAdditionalCameraData data = rendering.GetUniversalAdditionalCameraData();
             if (data == null || data.scriptableRenderer == null) return;
+            if (pass.Lens && lens != null && aircraft != null)
+            {
+                PlaceLens();                     // the camera may have moved since
+                LensAir();
+                pass.DomeMatrix = lens.localToWorldMatrix;
+                Shader.SetGlobalMatrix(AircraftId, lens.worldToLocalMatrix);
+            }
             data.scriptableRenderer.EnqueuePass(pass);
         }
 
@@ -1252,6 +1357,7 @@ namespace CanopyRain
             sim.Dispose();
             lying.Dispose();
             if (pass.Dome != null) Destroy(pass.Dome);
+            if (lens != null) Destroy(lens.gameObject);
             pass.Edges.Dispose();
             outer.Edges.Dispose();
             pour.Dispose();
