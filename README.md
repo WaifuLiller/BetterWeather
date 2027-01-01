@@ -7,6 +7,8 @@ your aircraft.
   cloud shadows follow the weather where you are. How stormy it gets goes by the weather set for the mission. Single player only.
 - **Rain on the glass**: drops land, cling, join, run down the canopy when parked and stream back in the airflow. Each one bends
   the view behind it. Seen from the cockpit and from outside.
+- **Wipers**: aircraft that have them, such as the [MH-60L Black Hawk](https://github.com/WaifuLiller/MH-60L-BlackHawk), wipe
+  the rain off the glass.
 - **Dry under a roof**: a hangar keeps the rain off, and water runs off the edges of buildings.
 - **Falling rain**: 3D drops, rain shafts under the storms, and water dripping off aircraft. Helicopter rotors blow the rain aside.
 - **Lightning and thunder**: branching bolts, flashes inside the clouds, and thunder that takes its time to reach you.
@@ -45,7 +47,7 @@ With the [Configuration Manager](https://github.com/BepInEx/BepInEx.Configuratio
 
 ## For mod makers
 
-Aircraft with windscreen wipers can have them clear the rain: see [WIPERS.md](WIPERS.md).
+You can give your aircraft windscreen wipers that clear the rain. How to, with an example: [WIPERS.md](WIPERS.md).
 
 Glass over a cockpit's screens is told from the windows by itself and stays dry. Should it get one wrong, the object's name decides:
 with `NoRain` in it, it and everything below it stays dry; with `RainGlass` in it, it counts as a window.
